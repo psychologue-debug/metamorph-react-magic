@@ -1,0 +1,2 @@
+- [ ] Corriger la transmission des effets flip jusqu'à la résolution, sans double déclenchement.
+- [ ] Vérifier les réactions et les premières/deuxièmes métamorphoses par des tests et dans le jeu.
