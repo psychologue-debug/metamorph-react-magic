@@ -42,14 +42,10 @@ export function useGameLogic(multiplayerConfig?: MultiplayerConfig) {
   const [pendingReactionCard, setPendingReactionCard] = useState<SpellCard | null>(null);
   const [pendingEffect, setPendingEffect] = useState<PendingEffect | null>(null);
   const reactionWindow = gameState?.reactionWindow ?? null;
-  const [storedMetamorphoseEffect, _setStoredMetamorphoseEffect] = useState<PendingEffect | null>(null);
-  // Ref mirror: the reaction-resolution effect can run in the same batch as the setter
-  // (multiplayer sync), where the state value would still be stale/null and the
-  // metamorphose effect would be silently dropped (e.g. Aigle's "destroy 4 Ether").
-  const storedMetaEffectRef = useRef<PendingEffect | null>(null);
-  const setStoredMetamorphoseEffect = useCallback((e: PendingEffect | null) => {
-    storedMetaEffectRef.current = e;
-    _setStoredMetamorphoseEffect(e);
+  // Keep the flip with the committed game state, including remote reaction updates.
+  const storedMetamorphoseEffect = gameState?.pendingMetamorphoseEffect ?? null;
+  const setStoredMetamorphoseEffect = useCallback((effect: PendingEffect | null) => {
+    setGameState(prev => prev ? { ...prev, pendingMetamorphoseEffect: effect } : prev);
   }, []);
   const metamorphoseReactionInfoRef = useRef<{ trigger: ReactionTrigger; reactors: string[] } | null>(null);
   const savedMortalSnapshotRef = useRef<{ mortal: Mortal; playerId: string } | null>(null);
@@ -501,11 +497,6 @@ export function useGameLogic(multiplayerConfig?: MultiplayerConfig) {
 
 
 
-    // We need to track if an effect should fire, outside setGameState
-    let effectToTrigger: PendingEffect | null = null;
-    let metamorphoseCostPaid = 0;
-    let metamorphosedMortalId = '';
-    let sourcePlayerId = '';
     setGameState((prev) => {
       if (!prev) return prev;
       const player = prev.players[prev.activePlayerIndex];
@@ -570,78 +561,35 @@ export function useGameLogic(multiplayerConfig?: MultiplayerConfig) {
         ],
       };
 
-      // Check for on-metamorphose effect
-      const metamorphosedMortal2 = updatedMortals.find(m => m.id === mortalId)!;
-      const updatedPlayer = updatedPlayers[prev.activePlayerIndex];
-      effectToTrigger = getMetamorphoseEffect(metamorphosedMortal2, updatedPlayer, newState);
-      metamorphoseCostPaid = effectiveCost;
-      metamorphosedMortalId = mortalId;
-      sourcePlayerId = player.id;
-
-      return newState;
-    });
-
-    setInteractionMode('idle');
-
-    // Check if any opponents can react to this metamorphose
-    if (gameState && sourcePlayerId) {
+      // Compute and commit the flip and reaction window in the SAME transition.
+      // React may defer this updater: never extract its result into outer variables.
+      const metamorphosedMortal = updatedMortals.find(m => m.id === mortalId)!;
+      const effectToTrigger = getMetamorphoseEffect(metamorphosedMortal, updatedPlayers[prev.activePlayerIndex], newState);
       const trigger: ReactionTrigger = {
         type: 'metamorphose',
-        sourcePlayerId,
-        targetMortalId: metamorphosedMortalId,
-        metamorphoseCost: metamorphoseCostPaid,
-        effectDescription: effectToTrigger?.description || undefined,
+        sourcePlayerId: player.id,
+        targetMortalId: mortalId,
+        metamorphoseCost: effectiveCost,
+        effectDescription: effectToTrigger?.description,
       };
-      const reactors = getEligibleReactors(trigger, gameState);
-      if (reactors.length > 0) {
-        // Dynamic categorisation: effects targeting specific mortals need targeting FIRST
-        const needsMortalTargeting = effectToTrigger && [
-          'enemy_mortal_incapacitate', 'enemy_mortal_remove',
-          'mortal_heal', 'retro_own_mortal', 'retro_enemy_mortal',
-        ].includes(effectToTrigger.type);
-
-        // For ALL metamorphose effects (targeted or not), open reaction window first
-        // This allows Résistance/Sursis to react to the metamorphose itself
-        if (effectToTrigger) {
-          setStoredMetamorphoseEffect(effectToTrigger);
-        }
-        if (needsMortalTargeting) {
-          // Keep reaction info for phase 2 (Parade/Compassion after targeting)
-          metamorphoseReactionInfoRef.current = { trigger, reactors };
-        }
-
-        // Build description for reaction window
-        const metamorphosedMortalObj = gameState.players
-          .find(p => p.id === sourcePlayerId)?.mortals.find(m => m.id === metamorphosedMortalId);
-        const mortalDisplayName = metamorphosedMortalObj?.nameVerso || metamorphosedMortalObj?.nameRecto || 'un mortel';
-        const activePlayerName = gameState.players[gameState.activePlayerIndex]?.name || 'Un joueur';
-        const effectDesc = effectToTrigger
-          ? `${activePlayerName} vient de métamorphoser ${mortalDisplayName} (${effectToTrigger.description}). Voulez-vous réagir ?`
-          : `${activePlayerName} vient de métamorphoser ${mortalDisplayName}. Voulez-vous réagir ?`;
-
-        setGameState(prev => prev ? {
-          ...prev,
-          reactionWindow: {
-            trigger: { ...trigger, effectDescription: effectDesc },
-            reactorQueue: reactors,
-            currentReactorIndex: 0,
-            phase: 'waiting_ready' as const,
-            responses: [],
-            timerStartedAt: Date.now(),
+      const reactors = getEligibleReactors(trigger, newState);
+      return {
+        ...newState,
+        pendingMetamorphoseEffect: effectToTrigger,
+        reactionWindow: reactors.length > 0 ? {
+          trigger: {
+            ...trigger,
+            effectDescription: `${player.name} vient de métamorphoser ${mortal.nameVerso}${effectToTrigger ? ` (${effectToTrigger.description})` : ''}. Voulez-vous réagir ?`,
           },
-        } : prev);
-        return;
-      }
-    }
-
-    // No reactions — apply effect immediately
-    if (effectToTrigger) {
-      if (effectToTrigger.conditionNotMet && effectToTrigger.type === 'none') {
-        toast.info(effectToTrigger.conditionNotMet);
-      } else {
-        setPendingEffect(effectToTrigger);
-      }
-    }
+          reactorQueue: reactors,
+          currentReactorIndex: 0,
+          phase: 'waiting_ready' as const,
+          responses: [],
+          timerStartedAt: Date.now(),
+        } : null,
+      };
+    });
+    setInteractionMode('idle');
   }, [interactionMode, gameState]);
 
   const confirmMetamorphose = useCallback((dontAskAgain: boolean) => {
@@ -2770,6 +2718,18 @@ export function useGameLogic(multiplayerConfig?: MultiplayerConfig) {
     }
   }, []);
 
+  // No eligible reactions: deliver the committed flip once, after React applies it.
+  useEffect(() => {
+    if (!storedMetamorphoseEffect || reactionWindow) return;
+    if (multiplayerConfig && gameState?.players[gameState.activePlayerIndex]?.id !== multiplayerConfig.localPlayerId) return;
+    if (storedMetamorphoseEffect.conditionNotMet && storedMetamorphoseEffect.type === 'none') {
+      toast.info(storedMetamorphoseEffect.conditionNotMet);
+    } else {
+      setPendingEffect({ ...storedMetamorphoseEffect, fromMetamorphose: true });
+    }
+    setStoredMetamorphoseEffect(null);
+  }, [storedMetamorphoseEffect, reactionWindow, multiplayerConfig, gameState?.activePlayerIndex, setStoredMetamorphoseEffect]);
+
   // When reaction window resolves, handle two-phase flow
   // CRITICAL: In multiplayer, only the active player (who initiated the metamorphose)
   // should process the resolution. Otherwise, the remote client clears the reaction
@@ -2957,7 +2917,7 @@ export function useGameLogic(multiplayerConfig?: MultiplayerConfig) {
 
 
     // Metamorphose survived. Check if there's a stored effect to apply.
-    const storedEffect = storedMetaEffectRef.current ?? storedMetamorphoseEffect;
+    const storedEffect = storedMetamorphoseEffect;
     if (storedEffect) {
       const needsTargeting = [
         'enemy_mortal_incapacitate', 'enemy_mortal_remove',
@@ -2983,7 +2943,11 @@ export function useGameLogic(multiplayerConfig?: MultiplayerConfig) {
           metamorphoseReactionInfoRef.current = null;
           return;
         }
-        // Phase 1 done → move to targeting. metamorphoseReactionInfoRef stays for phase 2.
+        // Preserve the trigger for reactions to the selected target in phase 2.
+        metamorphoseReactionInfoRef.current = {
+          trigger: reactionWindow.trigger,
+          reactors: reactionWindow.reactorQueue,
+        };
         setPendingEffect({ ...storedEffect, fromMetamorphose: true });
         setStoredMetamorphoseEffect(null);
         setGameState(prev => prev ? { ...prev, reactionWindow: null } : prev);
@@ -2995,7 +2959,7 @@ export function useGameLogic(multiplayerConfig?: MultiplayerConfig) {
         if (storedEffect.conditionNotMet && storedEffect.type === 'none') {
           toast.info(storedEffect.conditionNotMet);
         } else {
-          setPendingEffect(storedEffect);
+          setPendingEffect({ ...storedEffect, fromMetamorphose: true });
         }
       }
     }

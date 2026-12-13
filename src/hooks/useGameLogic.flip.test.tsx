@@ -29,6 +29,58 @@ function setup(god: DivinityId, code: string, reaction?: string, second = false)
 }
 
 describe('flip effects after metamorphosis', () => {
+  it.each(['CER-05', 'CER-09'])('delivers %s after confirmation and a passed reaction', code => {
+    const { result, mortal } = setup('ceres', code, 'Parade');
+    act(() => result.current.requestMetamorphoseMortal(mortal.id));
+    act(() => result.current.confirmMetamorphose(false));
+    expect(result.current.pendingEffect).toBeNull();
+    expect(result.current.gameState!.pendingMetamorphoseEffect).toMatchObject({ sourceMortalCode: code });
+    act(() => result.current.handleReactionPass('player-1'));
+    expect(result.current.pendingEffect).toMatchObject({ sourceMortalCode: code });
+    if (code === 'CER-09') {
+      act(() => result.current.resolveSelectGod('player-1'));
+      expect(result.current.gameState!.players[1].cannotDraw).toBe(true);
+    } else {
+      act(() => result.current.setGameState(prev => ({ ...prev!, players: prev!.players.map((p, i) => i === 1 ? { ...p, hand: createDeck().slice(0, 2) } : p) })));
+      const before = result.current.gameState!.players[0].ether;
+      act(() => result.current.resolvePayMultipleEnemyDiscard(1));
+      expect(result.current.gameState!.players[0].ether).toBe(before - 3);
+      expect(result.current.gameState!.players[1].hand).toHaveLength(1);
+    }
+    expect(result.current.pendingEffect).toBeNull();
+  });
+
+  it('keeps a serialized flip when a remote client resolves the reactions', () => {
+    const { result, mortal } = setup('ceres', 'CER-09', 'Parade');
+    act(() => result.current.handleMortalClick(mortal.id, true, 'metamorphosing'));
+    const remote = JSON.parse(JSON.stringify(result.current.gameState!));
+    remote.reactionWindow.phase = 'resolved';
+    remote.reactionWindow.responses = [{ playerId: 'player-1', passed: true }];
+    act(() => result.current.setGameState(remote));
+    expect(result.current.pendingEffect).toMatchObject({ sourceMortalCode: 'CER-09' });
+    expect(result.current.gameState!.pendingMetamorphoseEffect).toBeNull();
+  });
+
+  it('does not metamorphose or deliver a flip if confirmation is declined', () => {
+    const { result, mortal } = setup('ceres', 'CER-05');
+    act(() => result.current.requestMetamorphoseMortal(mortal.id));
+    act(() => result.current.cancelMetamorphose());
+    expect(result.current.pendingEffect).toBeNull();
+    expect(result.current.gameState!.players[0].ether).toBe(100);
+    expect(result.current.gameState!.players[0].mortals.find(m => m.id === mortal.id)!.isMetamorphosed).toBe(false);
+  });
+
+  it('cancels the flip and refunds the metamorphosis when Résistance is played', () => {
+    const { result, mortal } = setup('ceres', 'CER-09', 'Résistance');
+    act(() => result.current.handleMortalClick(mortal.id, true, 'metamorphosing'));
+    const card = result.current.gameState!.players[1].reactions[0];
+    act(() => result.current.handleReactionActivate('player-1', card.id));
+    expect(result.current.pendingEffect).toBeNull();
+    expect(result.current.reactionWindow).toBeNull();
+    expect(result.current.gameState!.players[0].ether).toBe(100);
+    expect(result.current.gameState!.players[0].mortals.find(m => m.id === mortal.id)!.isMetamorphosed).toBe(false);
+  });
+
   it('opens the Aigle effect after confirmation, even when React defers the state updater', () => {
     const { result, mortal } = setup('neptune', 'NEP-08');
     act(() => result.current.requestMetamorphoseMortal(mortal.id));

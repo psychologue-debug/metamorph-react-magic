@@ -1,5 +1,7 @@
 // === Game Types for Métamorphoses ===
 
+import type { PendingEffect } from '@/engine/metamorphoseEffects';
+
 export type DivinityId = 
   | 'apollon' | 'venus' | 'bacchus' | 'minerve' 
   | 'diane' | 'neptune' | 'ceres';
@@ -148,7 +150,7 @@ export interface GameState {
   log: GameLogEntry[];
   // Reaction intervention system
   reactionWindow?: ReactionWindowState | null;
-  pendingMetamorphoseEffect?: any; // Stored effect to apply after reaction resolution
+  pendingMetamorphoseEffect?: PendingEffect | null; // Stored effect to apply after reaction resolution
   gameOver?: boolean; // Set when victory condition is met at end of cycle
   forcedDiscardQueue?: ForcedDiscardQueueState | null;
   // Cénée (NEP-09): choice window offered to the Neptune defender to retromorphose
